@@ -6,6 +6,8 @@ readonly FIRST_RETRY_WAIT_SECONDS=2
 readonly MAX_RETRY_WAIT_SECONDS=15
 readonly FIRST_THROTTLE_WAIT_SECONDS=2
 readonly MAX_THROTTLED_SECONDS=300
+readonly MAX_REQUEST_SECONDS=300
+readonly CONNECT_TIMEOUT_SECONDS=10
 readonly MAX_BUDGET_WAIT_SECONDS=600
 readonly MAX_SERVER_TEXT_LENGTH=200
 
@@ -94,15 +96,20 @@ ThrottledSeconds=0
 LastFailure=""
 
 # The random part keeps jobs that were refused together from retrying together.
+# It is cut to what is left of MAX_THROTTLED_SECONDS, so only the base can take the wait past it.
 next_throttle_wait() {
   local refusals=$1
+  local throttled_seconds=$2
   local base=$((FIRST_THROTTLE_WAIT_SECONDS << (refusals - 1)))
   local retry_after
   retry_after=$(retry_after_seconds)
   if [ -n "$retry_after" ] && [ "$((10#$retry_after))" -gt "$base" ]; then
     base=$((10#$retry_after))
   fi
-  echo "$((base + base * RANDOM / 32768))"
+  local spread=$((MAX_THROTTLED_SECONDS - throttled_seconds - base))
+  spread=$((spread > base ? base : spread))
+  spread=$((spread < 0 ? 0 : spread))
+  echo "$((base + spread * RANDOM / 32768))"
 }
 
 next_retry_wait() {
@@ -133,6 +140,8 @@ while true; do
   if Output=$(curl \
       --silent \
       --show-error \
+      --connect-timeout "$CONNECT_TIMEOUT_SECONDS" \
+      --max-time "$MAX_REQUEST_SECONDS" \
       --dump-header "$HeaderFile" \
       --write-out '%{http_code}' \
       --header "X-API-Key: $API_KEY" \
@@ -177,7 +186,7 @@ while true; do
 
   if [ "$Status" = "429" ]; then
     Refusals=$((Refusals + 1))
-    Wait=$(next_throttle_wait "$Refusals")
+    Wait=$(next_throttle_wait "$Refusals" "$ThrottledSeconds")
     if [ "$((ThrottledSeconds + Wait))" -gt "$MAX_THROTTLED_SECONDS" ]; then
       fail_throttled
     fi

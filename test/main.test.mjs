@@ -55,9 +55,12 @@ function reply(status, body, headers = {}) {
 }
 
 /**
- * Run main.sh against the mock API. Resolves to { code, out, outputs, attempts, waits },
+ * Run main.sh against the mock API. Resolves to { code, out, outputs, attempts, waits, curlCalls },
  * where `waits` are the seconds main.sh asked `sleep` for. `options.requestSeconds` makes
  * every request take that many seconds on the shim clock.
+ * `options.curlTimesOutFirst` makes the first `curl` call fail as a timeout, and
+ * `curlCalls` then lists the arguments of every `curl` call, one string per call.
+ * `options.random` makes every `$RANDOM` in main.sh read that number.
  * `response` is the body of a 200 reply. Set `options.replies` to send other replies,
  * and `options.env` to change the environment of main.sh.
  */
@@ -65,7 +68,7 @@ async function run(response, options = {}) {
   replies = options.replies ?? [reply(200, response)];
   attempts = 0;
   const outputFile = join(dir, `output-${Math.random().toString(36).slice(2)}`);
-  shimDir = makeShims();
+  shimDir = makeShims(options);
   requestSeconds = options.requestSeconds ?? 0;
 
   const childEnv = {
@@ -78,6 +81,7 @@ async function run(response, options = {}) {
     RETRY_COUNT: "0",
     ENABLE_A11Y_THRESHOLD: "false",
     GITHUB_OUTPUT: outputFile,
+    ...(options.random === undefined ? {} : { BASH_ENV: join(shimDir, "fixed-random") }),
     ...options.env,
   };
 
@@ -93,7 +97,19 @@ async function run(response, options = {}) {
   const waits = existsSync(sleepsFile)
     ? readFileSync(sleepsFile, "utf8").split("\n").filter(Boolean).map(Number)
     : [];
-  return { code, out, outputs, attempts, waits };
+  const curlCallsFile = join(shimDir, "curl-calls");
+  const curlCalls = existsSync(curlCallsFile)
+    ? readFileSync(curlCallsFile, "utf8").split("\n").filter(Boolean)
+    : [];
+  return { code, out, outputs, attempts, waits, curlCalls };
+}
+
+function findOnPath(name) {
+  for (const entry of (process.env.PATH ?? "").split(":")) {
+    const candidate = join(entry, name);
+    if (entry && existsSync(candidate)) return candidate;
+  }
+  throw new Error(`${name} not found on PATH`);
 }
 
 /**
@@ -101,9 +117,32 @@ async function run(response, options = {}) {
  * `sleep` records its argument in `sleeps` and moves the fake clock in `clock` forward
  * without waiting. `date +%s` prints that clock, and `date -u +FORMAT` formats it;
  * any other `date` call runs the real one.
+ * With `curlTimesOutFirst`, a `curl` shim records its arguments in `curl-calls`, exits 28
+ * as a timed-out curl on the first call, and runs the real curl after that.
+ * With `random`, the directory also holds the `fixed-random` startup file for BASH_ENV:
+ * after `unset RANDOM` bash no longer generates numbers, so `$RANDOM` keeps the set value.
  */
-function makeShims() {
+function makeShims({ curlTimesOutFirst = false, random } = {}) {
   const shims = mkdtempSync(join(dir, "shims-"));
+  if (curlTimesOutFirst) {
+    const realCurl = findOnPath("curl");
+    writeFileSync(
+      join(shims, "curl"),
+      `#!/bin/bash
+echo "$*" >> "${shims}/curl-calls"
+if [ ! -e "${shims}/curl-timed-out" ]; then
+  touch "${shims}/curl-timed-out"
+  echo "curl: (28) Operation timed out after 300000 milliseconds with 0 bytes received" >&2
+  exit 28
+fi
+exec "${realCurl}" "$@"
+`,
+      { mode: 0o755 },
+    );
+  }
+  if (random !== undefined) {
+    writeFileSync(join(shims, "fixed-random"), `unset RANDOM\nRANDOM=${random}\n`);
+  }
   writeFileSync(join(shims, "clock"), `${ANY_FIXED_UNIX_TIME}\n`);
   writeFileSync(
     join(shims, "sleep"),
@@ -365,6 +404,22 @@ describe("retries", () => {
     assert.equal(code, 0, out);
     assert.equal(attempts, 2, out);
     assert.match(out, /violations found/);
+  });
+
+  test("limits each request in time and retries a request that timed out", async () => {
+    const { code, out, attempts, curlCalls } = await run(commit(), {
+      curlTimesOutFirst: true,
+      env: { RETRY_COUNT: "10" },
+    });
+
+    assert.equal(code, 0, out);
+    assert.equal(curlCalls.length, 2, out);
+    assert.equal(attempts, 1, out);
+    assert.match(out, /^Attempt 1 failed \(curl exit code 28\)\. Retry in 2 seconds\.$/m);
+    for (const call of curlCalls) {
+      assert.match(call, /(^| )--max-time 300( |$)/);
+      assert.match(call, /(^| )--connect-timeout 10( |$)/);
+    }
   });
 
   test("doubles the wait after each retry", async () => {
@@ -742,6 +797,33 @@ describe("throttling", () => {
     assert.ok(waits[3] >= 2 && waits[3] < 4, `wait ${waits[3]}`);
   });
 
+  test("cuts the random part so that a long Retry-After still fits the cap", async () => {
+    const { code, out, waits } = await run(null, {
+      replies: [throttled(200), reply(200, commit())],
+      env: { RETRY_COUNT: "10" },
+      random: 32767,
+    });
+
+    assert.equal(code, 0, out);
+    assert.equal(waits.length, 1);
+    assert.ok(waits[0] >= 200 && waits[0] <= 300, `wait ${waits[0]}`);
+    assert.doesNotMatch(out, THROTTLE_ERROR);
+  });
+
+  test("cuts the random part to what is left of the cap after earlier waits", async () => {
+    const { code, out, waits } = await run(null, {
+      replies: [throttled(50), throttled(51), throttled(60), reply(200, commit())],
+      env: { RETRY_COUNT: "10" },
+      random: 32767,
+    });
+
+    assert.equal(code, 0, out);
+    assert.deepEqual(waits.slice(0, 2), [99, 101]);
+    assert.equal(waits.length, 3);
+    assert.ok(waits[2] >= 60 && waits[2] <= 100, `wait ${waits[2]}`);
+    assert.doesNotMatch(out, THROTTLE_ERROR);
+  });
+
   test("stops at once when Retry-After does not fit the cap", async () => {
     const { code, out, waits } = await run(null, {
       replies: [throttled(400)],
@@ -906,6 +988,21 @@ describe("comment step after main.sh", () => {
 
     assert.equal(code, 0, out);
     assert.deepEqual(kinds(), ["list_comments", "create", "create_path"]);
+  });
+
+  test("posts a comment after a run that was throttled and then got results", async () => {
+    const main = await run(null, {
+      replies: [throttled(60), reply(200, commit({ last_run_violation_count: 3 }))],
+      env: { RETRY_COUNT: "10" },
+    });
+    assert.equal(main.code, 1, main.out);
+
+    const { code, out } = await upsertComment(main.outputs);
+
+    assert.equal(code, 0, out);
+    const created = github.calls.filter(([kind]) => kind === "create");
+    assert.equal(created.length, 1, out);
+    assert.match(created[0][1], /\*\*3\*\*/);
   });
 });
 
