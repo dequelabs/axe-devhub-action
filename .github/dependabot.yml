@@ -8,6 +8,11 @@ updates:
     open-pull-requests-limit: 10
     commit-message:
       prefix: "chore"
+    ignore:
+      # v1.74+ downloads actionlint from a personal fork (kjanat/actionlint) instead of
+      # rhysd/actionlint. Stay on v1.73.x until it points back upstream.
+      - dependency-name: "reviewdog/action-actionlint"
+        versions: [">= 1.74.0"]
     groups:
       # Any updates not caught by the group config will get individual PRs
       gha-low-risk:
