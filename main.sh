@@ -151,6 +151,52 @@ optional_integer() {
 PageStatesNewlyScanned=$(optional_integer .page_states_newly_scanned)
 PageStatesNoLongerScanned=$(optional_integer .page_states_no_longer_scanned)
 
+# Optional run settings comparison: absent from older backends. The backend sends both lists or neither,
+# so anything else prints nothing. Each line starts with "- " or a fixed text, so server text cannot start a workflow command.
+settings_lines() {
+  echo "$Response" | jq -r '
+    def setting_name:
+      if .setting == "axe_core_version" then "Axe-core version"
+      elif .setting == "accessibility_standard" then "Accessibility standard"
+      elif .setting == "best_practices" then "Best practices"
+      elif .setting == "experimental_rules" then "Experimental rules"
+      elif .setting == "rule_options" then "Run options for rule \(.rule // "" | tostring)"
+      elif .setting == "unique_urls" then "Unique URLs"
+      else .setting end;
+    def value($setting):
+      if . == null or . == "" then "none"
+      elif . == true then "on"
+      elif . == false then "off"
+      elif $setting == "unique_urls" and . == "full_url" then "Every parameter makes a separate page state"
+      elif $setting == "unique_urls" and . == "url_without_query" then "No parameter makes a separate page state"
+      elif type == "string" then .
+      else tojson end;
+    def missing:
+      if any(.[]; . == "previous_run") and any(.[]; . == "last_run") then "neither run has a value"
+      elif any(.[]; . == "previous_run") then "the previous run has no value"
+      else "the last run has no value" end;
+    def is_entry: type == "object" and (.setting | type) == "string";
+    def is_missing_in: type == "array" and length > 0 and all(.[]; . == "previous_run" or . == "last_run");
+
+    .settings_that_differ as $differ
+    | .settings_not_compared as $not_compared
+    | if ($differ | type) == "array" and ($not_compared | type) == "array"
+        and all($differ[]; is_entry)
+        and all($not_compared[]; is_entry and (.missing_in | is_missing_in))
+      then
+        (if ($differ | length) == 0 then "No settings differ from the previous run"
+         else "Settings that differ from the previous run:",
+           ($differ[] | .setting as $setting
+             | "- \(setting_name): previous run \(.previous_run | value($setting)), last run \(.last_run | value($setting))")
+         end),
+        (if ($not_compared | length) > 0 then "Settings not compared:", ($not_compared[] | "- \(setting_name): \(.missing_in | missing)")
+         else empty end)
+        | gsub("[[:cntrl:]]"; " ")
+      else empty end
+  ' 2>/dev/null || true
+}
+SettingsLines=$(settings_lines)
+
 # Only set outs when running in GitHub Actions.
 if [ -n "${GITHUB_OUTPUT+x}" ]; then
   echo "project_id=$ProjectId" >>"$GITHUB_OUTPUT"
@@ -196,6 +242,9 @@ if [ -n "$PageStatesNewlyScanned" ]; then
 fi
 if [ -n "$PageStatesNoLongerScanned" ]; then
   echo "$PageStatesNoLongerScanned page states no longer scanned"
+fi
+if [ -n "$SettingsLines" ]; then
+  echo "$SettingsLines"
 fi
 
 if [ "$ENABLE_A11Y_THRESHOLD" = "true" ]; then

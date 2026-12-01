@@ -23,6 +23,8 @@ const SHA = "abc123";
 let replies = [];
 // How many requests main.sh made to that path in the current run.
 let attempts = 0;
+// Every path main.sh requested in the current run.
+let requested = [];
 let server;
 let base;
 let dir;
@@ -57,6 +59,7 @@ function reply(status, body, headers = {}) {
 async function run(response, options = {}) {
   replies = options.replies ?? [reply(200, response)];
   attempts = 0;
+  requested = [];
   const outputFile = join(dir, `output-${Math.random().toString(36).slice(2)}`);
 
   const childEnv = {
@@ -95,12 +98,13 @@ async function run(response, options = {}) {
     const at = line.indexOf("=");
     if (at > 0) outputs[line.slice(0, at)] = line.slice(at + 1);
   }
-  return { code, out, outputs, attempts };
+  return { code, out, outputs, attempts, requested };
 }
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), "axe-devhub-main-"));
   server = createServer((req, res) => {
+    requested.push(req.url);
     let { status, body, headers } = reply(404, { error: "not found" });
     if (req.url.startsWith(`/api-pub/v1/axe-watcher/gh/${SHA}`)) {
       ({ status, body, headers } = replies[Math.min(attempts, replies.length - 1)]);
@@ -211,6 +215,283 @@ describe("page state comparison figures", () => {
         for (const value of Object.values(outputs)) assert.notEqual(value, "null");
       });
     }
+  }
+});
+
+/** The two settings fields as a backend sends them when it compares the run settings. */
+function settings(differ = [], notCompared = []) {
+  return { settings_that_differ: differ, settings_not_compared: notCompared };
+}
+
+const STANDARD_CHANGED = {
+  setting: "accessibility_standard",
+  previous_run: "WCAG 2.1 AA",
+  last_run: "WCAG 2.2 AA",
+};
+
+/** What main.sh printed from "Project ID:" on. The lines before it belong to the request loop. */
+function results(out) {
+  return out.slice(out.indexOf("Project ID:"));
+}
+
+/** Today's results for commit(), with `extra` lines before the report link. */
+function todaysResults(extra = []) {
+  return [
+    "Project ID: p1",
+    "Project name: My project",
+    "Commit SHA: abc123",
+    "0 violations found",
+    "7 page states found",
+    "0 new issues found",
+    "0 issues resolved",
+    "0 previous issues remain",
+    "2 more page states",
+    ...extra,
+    `See full report at ${base}/axe-watcher/projects/p1/r`,
+    "",
+  ].join("\n");
+}
+
+describe("settings that differ", () => {
+  // Proving test for axe-devhub-action#203.
+  test("lists a changed standard with both values", async () => {
+    const { code, out } = await run(commit(settings([STANDARD_CHANGED])));
+
+    assert.equal(code, 0, out);
+    assert.match(out, /^Settings that differ from the previous run:$/m);
+    assert.match(
+      out,
+      /^- Accessibility standard: previous run WCAG 2\.1 AA, last run WCAG 2\.2 AA$/m,
+    );
+  });
+
+  test("adds only the settings lines to today's output, before the report link", async () => {
+    const { out } = await run(commit(settings([STANDARD_CHANGED])));
+
+    assert.equal(
+      results(out),
+      todaysResults([
+        "Settings that differ from the previous run:",
+        "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
+      ]),
+    );
+  });
+
+  test("lists each setting that differs with both values, in the order of the response", async () => {
+    const { code, out } = await run(
+      commit(
+        settings([
+          { setting: "axe_core_version", previous_run: "4.10.2", last_run: "4.11.0" },
+          STANDARD_CHANGED,
+          { setting: "best_practices", previous_run: false, last_run: true },
+          { setting: "experimental_rules", previous_run: true, last_run: false },
+          {
+            setting: "rule_options",
+            rule: "color-contrast",
+            previous_run: null,
+            last_run: { enabled: false },
+          },
+          { setting: "unique_urls", previous_run: "full_url", last_run: "url_without_query" },
+        ]),
+      ),
+    );
+
+    assert.equal(code, 0, out);
+    assert.equal(
+      results(out),
+      todaysResults([
+        "Settings that differ from the previous run:",
+        "- Axe-core version: previous run 4.10.2, last run 4.11.0",
+        "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
+        "- Best practices: previous run off, last run on",
+        "- Experimental rules: previous run on, last run off",
+        '- Run options for rule color-contrast: previous run none, last run {"enabled":false}',
+        "- Unique URLs: previous run Every parameter makes a separate page state, last run No parameter makes a separate page state",
+      ]),
+    );
+    assert.doesNotMatch(out, /null/);
+  });
+
+  test("says so when no settings differ", async () => {
+    const { code, out } = await run(commit(settings([], [])));
+
+    assert.equal(code, 0, out);
+    assert.equal(results(out), todaysResults(["No settings differ from the previous run"]));
+  });
+
+  test("lists the settings that could not be compared, with the run that has no value", async () => {
+    const { code, out } = await run(
+      commit(
+        settings(
+          [],
+          [
+            { setting: "experimental_rules", missing_in: ["previous_run"] },
+            { setting: "best_practices", missing_in: ["last_run"] },
+            { setting: "accessibility_standard", missing_in: ["previous_run", "last_run"] },
+          ],
+        ),
+      ),
+    );
+
+    assert.equal(code, 0, out);
+    assert.equal(
+      results(out),
+      todaysResults([
+        "No settings differ from the previous run",
+        "Settings not compared:",
+        "- Experimental rules: the previous run has no value",
+        "- Best practices: the last run has no value",
+        "- Accessibility standard: neither run has a value",
+      ]),
+    );
+  });
+
+  test("lists the settings not compared after the settings that differ", async () => {
+    const { out } = await run(
+      commit(
+        settings(
+          [STANDARD_CHANGED],
+          [{ setting: "experimental_rules", missing_in: ["previous_run"] }],
+        ),
+      ),
+    );
+
+    assert.equal(
+      results(out),
+      todaysResults([
+        "Settings that differ from the previous run:",
+        "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
+        "Settings not compared:",
+        "- Experimental rules: the previous run has no value",
+      ]),
+    );
+  });
+
+  test("prints an empty value as none", async () => {
+    const { out } = await run(
+      commit(settings([{ setting: "axe_core_version", previous_run: "", last_run: "4.11.0" }])),
+    );
+
+    assert.match(out, /^- Axe-core version: previous run none, last run 4\.11\.0$/m);
+  });
+
+  test("prints a setting it does not know by its API name", async () => {
+    const { out } = await run(
+      commit(
+        settings(
+          [{ setting: "include_list", previous_run: "a", last_run: "b" }],
+          [{ setting: "exclude_list", missing_in: ["last_run"] }],
+        ),
+      ),
+    );
+
+    assert.match(out, /^- include_list: previous run a, last run b$/m);
+    assert.match(out, /^- exclude_list: the last run has no value$/m);
+  });
+
+  test("keeps each server value on its own line, so it cannot start a workflow command", async () => {
+    const { out } = await run(
+      commit(
+        settings([
+          { setting: "axe_core_version", previous_run: "4.10.2", last_run: "4.11.0\n::error::x" },
+        ]),
+      ),
+    );
+
+    assert.match(out, /^- Axe-core version: previous run 4\.10\.2, last run 4\.11\.0 ::error::x$/m);
+    assert.doesNotMatch(out, /^::error::x/m);
+  });
+
+  test("requests only the commit status, so it asks for no AI summary", async () => {
+    const { requested } = await run(commit(settings([STANDARD_CHANGED])));
+
+    assert.equal(requested.length, 1);
+    assert.ok(
+      requested[0].startsWith(`/api-pub/v1/axe-watcher/gh/${SHA}`),
+      `requested ${requested[0]}`,
+    );
+  });
+
+  test("keeps every existing output", async () => {
+    const today = await run(commit());
+    const { outputs } = await run(commit(settings([STANDARD_CHANGED])));
+
+    assert.deepEqual(outputs, today.outputs);
+  });
+
+  const verdicts = [
+    ["violations without a threshold", { last_run_violation_count: 3 }, {}, 1],
+    ["no violations without a threshold", {}, {}, 0],
+    [
+      "issues over the threshold",
+      { last_run_violation_count: 5, issues_over_a11y_threshold: 2 },
+      { ENABLE_A11Y_THRESHOLD: "true" },
+      1,
+    ],
+    [
+      "no issues over the threshold",
+      { last_run_violation_count: 5, issues_over_a11y_threshold: 0 },
+      { ENABLE_A11Y_THRESHOLD: "true" },
+      0,
+    ],
+  ];
+  for (const [name, figures, env, expected] of verdicts) {
+    test(`passes or fails as today with ${name}`, async () => {
+      const today = await run(commit(figures), { env });
+      const withSettings = await run(commit({ ...figures, ...settings([STANDARD_CHANGED]) }), {
+        env,
+      });
+
+      assert.equal(today.code, expected, today.out);
+      assert.equal(withSettings.code, expected, withSettings.out);
+      assert.equal(
+        withSettings.out.match(/^::error::.*$/m)?.[0],
+        today.out.match(/^::error::.*$/m)?.[0],
+      );
+    });
+  }
+
+  // Older backends omit both fields. A backend must send both or neither, so one
+  // field alone, null, or anything that is not a list of entries is unreadable.
+  const unreadable = {
+    "both null": { settings_that_differ: null, settings_not_compared: null },
+    "only the settings that differ": { settings_that_differ: [STANDARD_CHANGED] },
+    "only the settings not compared": { settings_not_compared: [] },
+    "settings not compared null": settings([STANDARD_CHANGED], null),
+    "text instead of lists": { settings_that_differ: "abc", settings_not_compared: "abc" },
+    "settings that differ as an object": settings({}, []),
+    "settings not compared as an object": settings([], {}),
+    "an entry that is not an object": settings([42], []),
+    "an entry without a setting": settings([{ previous_run: 1, last_run: 2 }], []),
+    "a setting that is not text": settings([{ setting: 7, previous_run: 1, last_run: 2 }], []),
+    "a not-compared entry without missing_in": settings([], [{ setting: "best_practices" }]),
+    "missing_in that is not a list": settings(
+      [],
+      [{ setting: "best_practices", missing_in: "previous_run" }],
+    ),
+    "missing_in with an unknown run": settings(
+      [],
+      [{ setting: "best_practices", missing_in: ["other_run"] }],
+    ),
+    "missing_in that is empty": settings([], [{ setting: "best_practices", missing_in: [] }]),
+  };
+
+  test("prints today's output byte for byte when the fields are absent", async () => {
+    const { code, out } = await run(commit());
+
+    assert.equal(code, 0, out);
+    assert.equal(results(out), todaysResults());
+  });
+
+  for (const [kind, fields] of Object.entries(unreadable)) {
+    test(`prints today's output byte for byte with ${kind}`, async () => {
+      const today = await run(commit());
+      const { code, out, outputs } = await run(commit(fields));
+
+      assert.equal(code, 0, out);
+      assert.equal(out, today.out);
+      assert.deepEqual(outputs, today.outputs);
+    });
   }
 });
 
