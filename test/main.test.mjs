@@ -52,7 +52,7 @@ function reply(status, body, headers = {}) {
 }
 
 /**
- * Run main.sh against the mock API. Resolves to { code, out, outputs, attempts }.
+ * Run main.sh against the mock API. Resolves to { code, out, outputs, attempts, requested }.
  * `response` is the body of a 200 reply. Set `options.replies` to send other replies,
  * and `options.env` to change the environment of main.sh.
  */
@@ -389,6 +389,76 @@ describe("settings that differ", () => {
     assert.match(out, /^- exclude_list: the last run has no value$/m);
   });
 
+  test("names rule options without a rule text as Run options", async () => {
+    const { code, out } = await run(
+      commit(
+        settings(
+          [{ setting: "rule_options", rule: null, previous_run: null, last_run: { enabled: false } }],
+          [
+            { setting: "rule_options", missing_in: ["previous_run"] },
+            { setting: "rule_options", rule: "", missing_in: ["last_run"] },
+            { setting: "rule_options", rule: 7, missing_in: ["previous_run", "last_run"] },
+          ],
+        ),
+      ),
+    );
+
+    assert.equal(code, 0, out);
+    assert.equal(
+      results(out),
+      todaysResults([
+        "Settings that differ from the previous run:",
+        '- Run options: previous run none, last run {"enabled":false}',
+        "Settings not compared:",
+        "- Run options: the previous run has no value",
+        "- Run options: the last run has no value",
+        "- Run options: neither run has a value",
+      ]),
+    );
+    assert.doesNotMatch(out, /rule :/);
+  });
+
+  test("hides only a not-compared entry with a run it does not know", async () => {
+    const { code, out } = await run(
+      commit(
+        settings(
+          [STANDARD_CHANGED],
+          [
+            { setting: "best_practices", missing_in: ["other_run"] },
+            { setting: "experimental_rules", missing_in: ["last_run"] },
+            { setting: "axe_core_version", missing_in: ["previous_run", "other_run"] },
+          ],
+        ),
+      ),
+    );
+
+    assert.equal(code, 0, out);
+    assert.equal(
+      results(out),
+      todaysResults([
+        "Settings that differ from the previous run:",
+        "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
+        "Settings not compared:",
+        "- Experimental rules: the last run has no value",
+      ]),
+    );
+  });
+
+  test("prints no not-compared heading when it hides every not-compared entry", async () => {
+    const { code, out } = await run(
+      commit(settings([STANDARD_CHANGED], [{ setting: "best_practices", missing_in: ["other_run"] }])),
+    );
+
+    assert.equal(code, 0, out);
+    assert.equal(
+      results(out),
+      todaysResults([
+        "Settings that differ from the previous run:",
+        "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
+      ]),
+    );
+  });
+
   const lineBreaks = { "a line feed": "\n", "a carriage return": "\r", "both": "\r\n" };
   for (const [name, lineBreak] of Object.entries(lineBreaks)) {
     const spaces = " ".repeat(lineBreak.length);
@@ -414,6 +484,27 @@ describe("settings that differ", () => {
         assert.doesNotMatch(out, /\r/);
       });
     }
+
+    const injectedNotCompared = (field) => ({
+      setting: "rule_options",
+      rule: "r",
+      missing_in: ["last_run"],
+      [field]: `${field === "setting" ? "x" : "a"}${lineBreak}::error::x`,
+    });
+    const expectedNotCompared = {
+      setting: `- x${spaces}::error::x: the last run has no value`,
+      rule: `- Run options for rule a${spaces}::error::x: the last run has no value`,
+    };
+
+    for (const field of Object.keys(expectedNotCompared)) {
+      test(`keeps ${field} of a setting not compared with ${name} on one line`, async () => {
+        const { out } = await run(commit(settings([], [injectedNotCompared(field)])));
+
+        assert.ok(out.split("\n").includes(expectedNotCompared[field]), out);
+        assert.doesNotMatch(out, /^::error::x/m);
+        assert.doesNotMatch(out, /\r/);
+      });
+    }
   }
 
   // The runner reads the older "##[command]" syntax anywhere in a line, not only at its start.
@@ -435,6 +526,24 @@ describe("settings that differ", () => {
       out,
       /^- Run options for rule # #\[error\]rule: previous run # #\[warning\]a, last run b$/m,
     );
+    assert.doesNotMatch(out, /##\[/);
+  });
+
+  test("breaks the older workflow command syntax in the settings not compared", async () => {
+    const { out } = await run(
+      commit(
+        settings(
+          [],
+          [
+            { setting: "##[error]x", missing_in: ["last_run"] },
+            { setting: "rule_options", rule: "##[warning]r", missing_in: ["previous_run"] },
+          ],
+        ),
+      ),
+    );
+
+    assert.match(out, /^- # #\[error\]x: the last run has no value$/m);
+    assert.match(out, /^- Run options for rule # #\[warning\]r: the previous run has no value$/m);
     assert.doesNotMatch(out, /##\[/);
   });
 
@@ -504,10 +613,6 @@ describe("settings that differ", () => {
     "missing_in that is not a list": settings(
       [],
       [{ setting: "best_practices", missing_in: "previous_run" }],
-    ),
-    "missing_in with an unknown run": settings(
-      [],
-      [{ setting: "best_practices", missing_in: ["other_run"] }],
     ),
     "missing_in that is empty": settings([], [{ setting: "best_practices", missing_in: [] }]),
     "a not-compared entry without a setting": settings([], [{ missing_in: ["last_run"] }]),

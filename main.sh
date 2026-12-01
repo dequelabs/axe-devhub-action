@@ -161,7 +161,8 @@ settings_lines() {
       elif .setting == "accessibility_standard" then "Accessibility standard"
       elif .setting == "best_practices" then "Best practices"
       elif .setting == "experimental_rules" then "Experimental rules"
-      elif .setting == "rule_options" then "Run options for rule \(.rule // "" | tostring)"
+      elif .setting == "rule_options" and (.rule | type) == "string" and .rule != "" then "Run options for rule \(.rule)"
+      elif .setting == "rule_options" then "Run options"
       elif .setting == "unique_urls" then "URL parameters"
       else .setting end;
     def value($setting):
@@ -177,15 +178,18 @@ settings_lines() {
       elif any(.[]; . == "previous_run") then "the previous run has no value"
       else "the last run has no value" end;
     def is_entry: type == "object" and (.setting | type) == "string";
-    def is_missing_in: type == "array" and length > 0 and all(.[]; . == "previous_run" or . == "last_run");
+    def is_missing_in: type == "array" and length > 0;
+    def known_runs: all(.[]; . == "previous_run" or . == "last_run");
 
     .settings_that_differ as $differ
-    | .settings_not_compared as $not_compared
-    | if ($differ | type) == "array" and ($not_compared | type) == "array"
+    | .settings_not_compared as $all_not_compared
+    | if ($differ | type) == "array" and ($all_not_compared | type) == "array"
         and all($differ[]; is_entry)
-        and all($not_compared[]; is_entry and (.missing_in | is_missing_in))
+        and all($all_not_compared[]; is_entry and (.missing_in | is_missing_in))
       then
-        (if ($differ | length) == 0 then "No settings differ from the previous run"
+        # A newer backend can send a run name that this release does not know. Hide only that entry.
+        ($all_not_compared | map(select(.missing_in | known_runs))) as $not_compared
+        | (if ($differ | length) == 0 then "No settings differ from the previous run"
          else "Settings that differ from the previous run:",
            ($differ[] | .setting as $setting
              | "- \(setting_name): previous run \(.previous_run | value($setting)), last run \(.last_run | value($setting))")
