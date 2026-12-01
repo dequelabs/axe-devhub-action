@@ -6,9 +6,10 @@ readonly FIRST_RETRY_WAIT_SECONDS=2
 readonly MAX_RETRY_WAIT_SECONDS=15
 readonly FIRST_THROTTLE_WAIT_SECONDS=2
 readonly MAX_THROTTLED_SECONDS=300
-readonly MAX_REQUEST_SECONDS=300
+readonly MAX_REQUEST_SECONDS=60
 readonly CONNECT_TIMEOUT_SECONDS=10
 readonly MAX_BUDGET_WAIT_SECONDS=600
+readonly MAX_SERVER_FAILURE_WAIT_SECONDS=60
 readonly MAX_SERVER_TEXT_LENGTH=200
 
 throw() {
@@ -92,6 +93,7 @@ can_wait() {
 }
 
 Refusals=0
+ServerFailures=0
 ThrottledSeconds=0
 LastFailure=""
 
@@ -120,6 +122,19 @@ next_retry_wait() {
     wait=$((wait * 2))
   done
   echo "$((wait > MAX_RETRY_WAIT_SECONDS ? MAX_RETRY_WAIT_SECONDS : wait))"
+}
+
+# The random part keeps jobs that failed together from retrying together.
+next_server_failure_wait() {
+  local failures=$1
+  local count
+  local step=1
+  for ((count = 1; count < failures && step < MAX_SERVER_FAILURE_WAIT_SECONDS; count++)); do
+    step=$((step * 2))
+  done
+  step=$((step > MAX_SERVER_FAILURE_WAIT_SECONDS ? MAX_SERVER_FAILURE_WAIT_SECONDS : step))
+  local half=$(((step + 1) / 2))
+  echo "$((half + (step - half) * RANDOM / 32768))"
 }
 
 fail_throttled() {
@@ -184,6 +199,12 @@ while true; do
     Reason="curl exit code $CurlExit"
   fi
 
+  if [ "$CurlExit" -ne 0 ] || [[ "$Status" == 5?? ]]; then
+    ServerFailures=$((ServerFailures + 1))
+  else
+    ServerFailures=0
+  fi
+
   if [ "$Status" = "429" ]; then
     Refusals=$((Refusals + 1))
     Wait=$(next_throttle_wait "$Refusals" "$ThrottledSeconds")
@@ -205,7 +226,11 @@ while true; do
   fi
   Refusals=0
 
-  Wait=$(next_retry_wait "$Attempt")
+  if [ "$ServerFailures" -gt 0 ]; then
+    Wait=$(next_server_failure_wait "$ServerFailures")
+  else
+    Wait=$(next_retry_wait "$Attempt")
+  fi
   # Like curl, use a longer Retry-After for the statuses that mean "try again later".
   case "$Status" in
     408 | 500 | 502 | 503 | 504)

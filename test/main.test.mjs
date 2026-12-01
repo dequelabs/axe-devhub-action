@@ -55,14 +55,12 @@ function reply(status, body, headers = {}) {
 }
 
 /**
- * Run main.sh against the mock API. Resolves to { code, out, outputs, attempts, waits, curlCalls },
- * where `waits` are the seconds main.sh asked `sleep` for. `options.requestSeconds` makes
- * every request take that many seconds on the shim clock.
- * `options.curlTimesOutFirst` makes the first `curl` call fail as a timeout, and
- * `curlCalls` then lists the arguments of every `curl` call, one string per call.
- * `options.random` makes every `$RANDOM` in main.sh read that number.
- * `response` is the body of a 200 reply. Set `options.replies` to send other replies,
- * and `options.env` to change the environment of main.sh.
+ * Run main.sh against the mock API, answering 200 with `response` unless `options.replies` is set.
+ * Resolves to { code, out, outputs, attempts, waits, curlCalls, elapsedSeconds }: `waits` are the
+ * `sleep` arguments and `elapsedSeconds` is how far the shim clock moved.
+ * Options: `env` extends the environment, `requestSeconds` is added to the clock per request,
+ * `curlTimesOut` ("first" or "every") fakes curl timeouts and fills `curlCalls`,
+ * `random` fixes `$RANDOM`.
  */
 async function run(response, options = {}) {
   replies = options.replies ?? [reply(200, response)];
@@ -101,7 +99,9 @@ async function run(response, options = {}) {
   const curlCalls = existsSync(curlCallsFile)
     ? readFileSync(curlCallsFile, "utf8").split("\n").filter(Boolean)
     : [];
-  return { code, out, outputs, attempts, waits, curlCalls };
+  const elapsedSeconds =
+    Number(readFileSync(join(shimDir, "clock"), "utf8")) - ANY_FIXED_UNIX_TIME;
+  return { code, out, outputs, attempts, waits, curlCalls, elapsedSeconds };
 }
 
 function findOnPath(name) {
@@ -113,26 +113,34 @@ function findOnPath(name) {
 }
 
 /**
- * Make a directory with `sleep` and `date` shims that main.sh finds first on PATH.
- * `sleep` records its argument in `sleeps` and moves the fake clock in `clock` forward
- * without waiting. `date +%s` prints that clock, and `date -u +FORMAT` formats it;
- * any other `date` call runs the real one.
- * With `curlTimesOutFirst`, a `curl` shim records its arguments in `curl-calls`, exits 28
- * as a timed-out curl on the first call, and runs the real curl after that.
- * With `random`, the directory also holds the `fixed-random` startup file for BASH_ENV:
- * after `unset RANDOM` bash no longer generates numbers, so `$RANDOM` keeps the set value.
+ * Make a shim directory for the front of PATH, with a fake clock in `clock`.
+ * `sleep` logs to `sleeps` and moves the clock; `date +%s` and `date -u +FORMAT` read it,
+ * other `date` calls run the real one.
+ * `curlTimesOut` adds a `curl` that logs to `curl-calls` and, on the first or every call,
+ * moves the clock by its `--max-time` and exits 28; other calls run the real curl.
+ * `random` adds a BASH_ENV file with `unset RANDOM; RANDOM=<n>`, which keeps `$RANDOM` fixed.
  */
-function makeShims({ curlTimesOutFirst = false, random } = {}) {
+function makeShims({ curlTimesOut, random } = {}) {
   const shims = mkdtempSync(join(dir, "shims-"));
-  if (curlTimesOutFirst) {
+  if (curlTimesOut) {
     const realCurl = findOnPath("curl");
+    const timesOut = curlTimesOut === "every" ? "true" : `[ ! -e "${shims}/curl-timed-out" ]`;
     writeFileSync(
       join(shims, "curl"),
       `#!/bin/bash
 echo "$*" >> "${shims}/curl-calls"
-if [ ! -e "${shims}/curl-timed-out" ]; then
+if ${timesOut}; then
   touch "${shims}/curl-timed-out"
-  echo "curl: (28) Operation timed out after 300000 milliseconds with 0 bytes received" >&2
+  max_time=0
+  previous=""
+  for arg in "$@"; do
+    if [ "$previous" = "--max-time" ]; then
+      max_time=$arg
+    fi
+    previous=$arg
+  done
+  echo $(( $(cat "${shims}/clock") + max_time )) > "${shims}/clock"
+  echo "curl: (28) Operation timed out after $((max_time * 1000)) milliseconds with 0 bytes received" >&2
   exit 28
 fi
 exec "${realCurl}" "$@"
@@ -408,31 +416,45 @@ describe("retries", () => {
 
   test("limits each request in time and retries a request that timed out", async () => {
     const { code, out, attempts, curlCalls } = await run(commit(), {
-      curlTimesOutFirst: true,
+      curlTimesOut: "first",
       env: { RETRY_COUNT: "10" },
     });
 
     assert.equal(code, 0, out);
     assert.equal(curlCalls.length, 2, out);
     assert.equal(attempts, 1, out);
-    assert.match(out, /^Attempt 1 failed \(curl exit code 28\)\. Retry in 2 seconds\.$/m);
+    assert.match(out, /^Attempt 1 failed \(curl exit code 28\)\. Retry in 1 seconds\.$/m);
     for (const call of curlCalls) {
-      assert.match(call, /(^| )--max-time 300( |$)/);
+      assert.match(call, /(^| )--max-time 60( |$)/);
       assert.match(call, /(^| )--connect-timeout 10( |$)/);
     }
   });
 
+  test("stops within the budget plus the time limit of each request when every request times out", async () => {
+    const budget = 1023;
+    const guaranteedRequests = 11;
+    const { code, out, curlCalls, elapsedSeconds } = await run(null, {
+      curlTimesOut: "every",
+      env: { RETRY_COUNT: "10" },
+      random: 32767,
+    });
+
+    assert.equal(code, 1, out);
+    assert.ok(curlCalls.length >= guaranteedRequests, out);
+    assert.ok(elapsedSeconds <= budget + 60, `elapsed ${elapsedSeconds} s`);
+  });
+
   test("doubles the wait after each retry", async () => {
     const { code, out, attempts, waits } = await run(null, {
-      replies: [reply(503, { error: "Unavailable" })],
+      replies: [notReady()],
       env: { RETRY_COUNT: "2" },
     });
 
     assert.equal(attempts, 3, out);
     assert.equal(code, 1, out);
     assert.deepEqual(waits, [2, 4]);
-    assert.match(out, /Attempt 1 failed \(HTTP 503\)\. Retry in 2 seconds\./);
-    assert.match(out, /Attempt 2 failed \(HTTP 503\)\. Retry in 4 seconds\./);
+    assert.match(out, /Attempt 1 failed \(HTTP 404\)\. Retry in 2 seconds\./);
+    assert.match(out, /Attempt 2 failed \(HTTP 404\)\. Retry in 4 seconds\./);
   });
 
   for (const status of [408, 500, 502, 503, 504]) {
@@ -572,14 +594,14 @@ describe("retries", () => {
   test("waits the ladder value when a 503 asks for a shorter Retry-After", async () => {
     const { code, out, waits } = await run(null, {
       replies: [
-        reply(503, { error: "Unavailable" }, { "Retry-After": "1" }),
+        reply(503, { error: "Unavailable" }, { "Retry-After": "0" }),
         reply(200, commit()),
       ],
       env: { RETRY_COUNT: "10" },
     });
 
     assert.equal(code, 0, out);
-    assert.deepEqual(waits, [2]);
+    assert.deepEqual(waits, [1]);
   });
 
   test("rejects a RETRY_COUNT that is not a whole number", async () => {
@@ -606,12 +628,69 @@ describe("retries", () => {
   });
 });
 
+describe("server failure waits", () => {
+  test("waits up to 1, 2, 4 ... seconds after repeated 503s", async () => {
+    const { code, out, waits } = await run(null, {
+      replies: [reply(503, { error: "Unavailable" })],
+      env: { RETRY_COUNT: "6" },
+      random: 32767,
+    });
+
+    assert.equal(code, 1, out);
+    assert.deepEqual(waits, [1, 1, 3, 7, 15, 31]);
+  });
+
+  for (const status of [500, 503, 599]) {
+    test(`waits at least half of 1, 2, 4 ... seconds after repeated HTTP ${status} answers`, async () => {
+      const { code, out, waits } = await run(null, {
+        replies: [reply(status, { error: "Unavailable" })],
+        env: { RETRY_COUNT: "6" },
+        random: 0,
+      });
+
+      assert.equal(code, 1, out);
+      assert.deepEqual(waits, [1, 1, 2, 4, 8, 16, 30]);
+    });
+  }
+
+  test("waits at most 60 seconds after repeated 503s", async () => {
+    const { code, out, waits } = await run(null, {
+      replies: [reply(503, { error: "Unavailable" })],
+      env: { RETRY_COUNT: "10" },
+      random: 0,
+    });
+
+    assert.equal(code, 1, out);
+    assert.deepEqual(waits, [1, 1, 2, 4, 8, 16, ...Array(33).fill(30)]);
+  });
+
+  test("keeps the 2, 4, 8 second waits with no random part on a 408", async () => {
+    const { code, out, waits } = await run(null, {
+      replies: [reply(408, { error: "Request timeout" })],
+      env: { RETRY_COUNT: "3" },
+      random: 32767,
+    });
+
+    assert.equal(code, 1, out);
+    assert.deepEqual(waits, [2, 4, 8]);
+  });
+
+  test("starts the server failure waits at 1 second again after a not-ready answer", async () => {
+    const unavailable = reply(503, { error: "Unavailable" });
+    const { code, out, waits } = await run(null, {
+      replies: [unavailable, unavailable, notReady(), unavailable, reply(200, commit())],
+      env: { RETRY_COUNT: "10" },
+      random: 32767,
+    });
+
+    assert.equal(code, 0, out);
+    assert.deepEqual(waits, [1, 1, 8, 1]);
+  });
+});
+
 const THROTTLE_ERROR = /^::error title=Axe Developer Hub API rate limit::/m;
 
-/**
- * The throttling error line main.sh prints after `throttledSeconds` of waits on a 429,
- * when every wait of the run moved the shim clock by `allWaits` seconds in total.
- */
+/** The throttling error after `throttledSeconds` of 429 waits; `allWaits` sets its stop time. */
 function throttleErrorLine(throttledSeconds, allWaits) {
   const stoppedAt = new Date((ANY_FIXED_UNIX_TIME + allWaits) * 1000)
     .toISOString()
