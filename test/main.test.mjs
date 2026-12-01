@@ -306,7 +306,7 @@ describe("settings that differ", () => {
         "- Best practices: previous run off, last run on",
         "- Experimental rules: previous run on, last run off",
         '- Run options for rule color-contrast: previous run none, last run {"enabled":false}',
-        "- Unique URLs: previous run Every parameter makes a separate page state, last run No parameter makes a separate page state",
+        "- URL parameters: previous run Every parameter makes a separate page state, last run No parameter makes a separate page state",
       ]),
     );
     assert.doesNotMatch(out, /null/);
@@ -389,18 +389,32 @@ describe("settings that differ", () => {
     assert.match(out, /^- exclude_list: the last run has no value$/m);
   });
 
-  test("keeps each server value on its own line, so it cannot start a workflow command", async () => {
-    const { out } = await run(
-      commit(
-        settings([
-          { setting: "axe_core_version", previous_run: "4.10.2", last_run: "4.11.0\n::error::x" },
-        ]),
-      ),
-    );
+  const lineBreaks = { "a line feed": "\n", "a carriage return": "\r", "both": "\r\n" };
+  for (const [name, lineBreak] of Object.entries(lineBreaks)) {
+    const spaces = " ".repeat(lineBreak.length);
+    const injected = (field) => ({
+      setting: "rule_options",
+      rule: "r",
+      previous_run: "a",
+      last_run: "b",
+      [field]: `${field === "setting" ? "x" : "a"}${lineBreak}::error::x`,
+    });
+    const expected = {
+      setting: `- x${spaces}::error::x: previous run a, last run b`,
+      rule: `- Run options for rule a${spaces}::error::x: previous run a, last run b`,
+      last_run: `- Run options for rule r: previous run a, last run a${spaces}::error::x`,
+    };
 
-    assert.match(out, /^- Axe-core version: previous run 4\.10\.2, last run 4\.11\.0 ::error::x$/m);
-    assert.doesNotMatch(out, /^::error::x/m);
-  });
+    for (const field of Object.keys(expected)) {
+      test(`keeps ${field} with ${name} on one line, so it cannot start a workflow command`, async () => {
+        const { out } = await run(commit(settings([injected(field)])));
+
+        assert.ok(out.split("\n").includes(expected[field]), out);
+        assert.doesNotMatch(out, /^::error::x/m);
+        assert.doesNotMatch(out, /\r/);
+      });
+    }
+  }
 
   // The runner reads the older "##[command]" syntax anywhere in a line, not only at its start.
   test("breaks the older workflow command syntax in server values", async () => {
@@ -496,6 +510,16 @@ describe("settings that differ", () => {
       [{ setting: "best_practices", missing_in: ["other_run"] }],
     ),
     "missing_in that is empty": settings([], [{ setting: "best_practices", missing_in: [] }]),
+    "a not-compared entry without a setting": settings([], [{ missing_in: ["last_run"] }]),
+    "a not-compared entry that is not an object": settings([], [42]),
+    "one bad entry after a good one in the settings that differ": settings(
+      [STANDARD_CHANGED, 42],
+      [],
+    ),
+    "one bad entry after a good one in the settings not compared": settings(
+      [],
+      [{ setting: "best_practices", missing_in: ["last_run"] }, { setting: "x" }],
+    ),
   };
 
   test("prints today's output byte for byte when the fields are absent", async () => {

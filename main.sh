@@ -162,7 +162,7 @@ settings_lines() {
       elif .setting == "best_practices" then "Best practices"
       elif .setting == "experimental_rules" then "Experimental rules"
       elif .setting == "rule_options" then "Run options for rule \(.rule // "" | tostring)"
-      elif .setting == "unique_urls" then "Unique URLs"
+      elif .setting == "unique_urls" then "URL parameters"
       else .setting end;
     def value($setting):
       if . == null or . == "" then "none"
