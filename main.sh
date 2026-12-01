@@ -152,7 +152,8 @@ PageStatesNewlyScanned=$(optional_integer .page_states_newly_scanned)
 PageStatesNoLongerScanned=$(optional_integer .page_states_no_longer_scanned)
 
 # Optional run settings comparison: absent from older backends. The backend sends both lists or neither,
-# so anything else prints nothing. Each line starts with "- " or a fixed text, so server text cannot start a workflow command.
+# so anything else prints nothing. Each line starts with "- " or a fixed text, so server text cannot start a "::" command.
+# The runner reads the older "##[" commands anywhere in a line, so that text is broken up.
 settings_lines() {
   echo "$Response" | jq -r '
     def setting_name:
@@ -191,7 +192,7 @@ settings_lines() {
          end),
         (if ($not_compared | length) > 0 then "Settings not compared:", ($not_compared[] | "- \(setting_name): \(.missing_in | missing)")
          else empty end)
-        | gsub("[[:cntrl:]]"; " ")
+        | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "# #[")
       else empty end
   ' 2>/dev/null || true
 }

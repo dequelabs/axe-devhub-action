@@ -402,6 +402,28 @@ describe("settings that differ", () => {
     assert.doesNotMatch(out, /^::error::x/m);
   });
 
+  // The runner reads the older "##[command]" syntax anywhere in a line, not only at its start.
+  test("breaks the older workflow command syntax in server values", async () => {
+    const { out } = await run(
+      commit(
+        settings([
+          {
+            setting: "rule_options",
+            rule: "##[error]rule",
+            previous_run: "##[warning]a",
+            last_run: "b",
+          },
+        ]),
+      ),
+    );
+
+    assert.match(
+      out,
+      /^- Run options for rule # #\[error\]rule: previous run # #\[warning\]a, last run b$/m,
+    );
+    assert.doesNotMatch(out, /##\[/);
+  });
+
   test("requests only the commit status, so it asks for no AI summary", async () => {
     const { requested } = await run(commit(settings([STANDARD_CHANGED])));
 
