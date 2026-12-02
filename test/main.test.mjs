@@ -489,7 +489,33 @@ describe("retries", () => {
     assert.deepEqual(waits, [2]);
   });
 
-  for (const status of [400, 408, 418, 500, 501, 502, 504]) {
+  test("fails on the first answer with the server message on a 400", async () => {
+    const { code, out, attempts, waits } = await run(null, {
+      replies: [reply(400, { error: "`project_id` must be a valid UUID" })],
+      env: { RETRY_COUNT: "10" },
+    });
+
+    assert.equal(attempts, 1, out);
+    assert.equal(code, 1, out);
+    assert.deepEqual(waits, []);
+    assert.ok(out.split("\n").includes("::error::Failed: `project_id` must be a valid UUID"), out);
+    assert.doesNotMatch(out, /Permission error/);
+  });
+
+  test("fails on the first answer with the status and the body on a 501", async () => {
+    const { code, out, attempts, waits } = await run(null, {
+      replies: [reply(501, "Not Implemented")],
+      env: { RETRY_COUNT: "10" },
+    });
+
+    assert.equal(attempts, 1, out);
+    assert.equal(code, 1, out);
+    assert.deepEqual(waits, []);
+    assert.ok(out.split("\n").includes("::error::Failed request: HTTP 501 Not Implemented"), out);
+    assert.doesNotMatch(out, /Permission error/);
+  });
+
+  for (const status of [408, 418, 500, 502, 504]) {
     test(`retries an HTTP ${status}`, async () => {
       const { code, out, attempts } = await run(null, {
         replies: [reply(status, { error: "x" })],
@@ -690,15 +716,22 @@ describe("server failure waits", () => {
 
 const THROTTLE_ERROR = /^::error title=Axe Developer Hub API rate limit::/m;
 
-/** The throttling error after `throttledSeconds` of 429 waits; `allWaits` sets its stop time. */
-function throttleErrorLine(throttledSeconds, allWaits) {
+/**
+ * The throttling error after `throttledSeconds` of 429 waits; `allWaits` sets its stop time.
+ * `zeroWaitReason` explains the stop when nothing was waited.
+ */
+function throttleErrorLine(
+  throttledSeconds,
+  allWaits,
+  zeroWaitReason = "The requested wait is longer than the action can wait",
+) {
   const stoppedAt = new Date((ANY_FIXED_UNIX_TIME + allWaits) * 1000)
     .toISOString()
     .replace(".000Z", "Z");
   const stop =
     throttledSeconds > 0
       ? `The action waited ${throttledSeconds} seconds and stopped at ${stoppedAt}.`
-      : `The requested wait is longer than the action can wait, so it stopped at ${stoppedAt}.`;
+      : `${zeroWaitReason}, so it stopped at ${stoppedAt}.`;
   return (
     "::error title=Axe Developer Hub API rate limit::" +
     "The Axe Developer Hub API refused the requests because too many were sent (HTTP 429). " +
@@ -944,8 +977,31 @@ describe("throttling", () => {
 
     assert.equal(code, 1);
     assert.deepEqual(waits, []);
-    assert.ok(out.split("\n").includes(throttleErrorLine(0, 0)), out);
+    assert.ok(
+      out
+        .split("\n")
+        .includes(throttleErrorLine(0, 0, "With retry_count set to 0 the action does not retry")),
+      out,
+    );
     assert.doesNotMatch(out, /Failed/);
+  });
+
+  test("says that retry_count 0 allows no retry when it stops on a short 429", async () => {
+    const { code, out, attempts, waits } = await run(null, {
+      replies: [throttled(2)],
+      env: { RETRY_COUNT: "0" },
+    });
+
+    assert.equal(attempts, 1, out);
+    assert.equal(code, 1, out);
+    assert.deepEqual(waits, []);
+    assert.ok(
+      out
+        .split("\n")
+        .includes(throttleErrorLine(0, 0, "With retry_count set to 0 the action does not retry")),
+      out,
+    );
+    assert.doesNotMatch(out, /longer than the action can wait/);
   });
 
   test("prints the waited seconds when the budget runs out on a 429 after a throttled wait", async () => {

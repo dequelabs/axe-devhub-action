@@ -138,17 +138,18 @@ next_server_failure_wait() {
 }
 
 fail_throttled() {
+  local zero_wait_reason=$1
   local stopped_at
   stopped_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local stop="The action waited $ThrottledSeconds seconds and stopped at $stopped_at."
   if [ "$ThrottledSeconds" -eq 0 ]; then
-    stop="The requested wait is longer than the action can wait, so it stopped at $stopped_at."
+    stop="$zero_wait_reason, so it stopped at $stopped_at."
   fi
   echo "::error title=Axe Developer Hub API rate limit::The Axe Developer Hub API refused the requests because too many were sent (HTTP 429). $stop Re-run the job later. If this keeps happening, contact Deque Support and include this message."
   exit 1
 }
 
-# One curl call per attempt, so that permission errors can fail at once.
+# One curl call per attempt, so that permission errors, HTTP 400 and HTTP 501 can fail at once.
 # curl has no option to retry some HTTP statuses and not others.
 while true; do
   Attempt=$((Attempt + 1))
@@ -209,7 +210,7 @@ while true; do
     Refusals=$((Refusals + 1))
     Wait=$(next_throttle_wait "$Refusals" "$ThrottledSeconds")
     if [ "$((ThrottledSeconds + Wait))" -gt "$MAX_THROTTLED_SECONDS" ]; then
-      fail_throttled
+      fail_throttled "The requested wait is longer than the action can wait"
     fi
     # When the time runs out on a 429, the last failure that was not a 429 says why the results are missing.
     if ! can_wait "$Wait"; then
@@ -217,7 +218,7 @@ while true; do
         echo "::error::$LastFailure"
         exit 1
       fi
-      fail_throttled
+      fail_throttled "With retry_count set to 0 the action does not retry"
     fi
     ThrottledSeconds=$((ThrottledSeconds + Wait))
     echo "Attempt $Attempt was throttled (HTTP 429). Retry in $Wait seconds."
@@ -249,7 +250,8 @@ while true; do
     LastFailure="Failed request: $(short_one_line "$(cat "$StderrFile")")"
   fi
 
-  if ! can_wait "$Wait"; then
+  # The same request gets the same 400 or 501 answer, so a retry cannot help.
+  if [ "$Status" = "400" ] || [ "$Status" = "501" ] || ! can_wait "$Wait"; then
     echo "::error::$LastFailure"
     exit 1
   fi
