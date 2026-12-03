@@ -299,6 +299,7 @@ settings_lines() {
       elif .setting == "experimental_rules" then "Experimental rules"
       elif .setting == "rule_options" and (.rule | type) == "string" and .rule != "" then "Run options for rule \(.rule)"
       elif .setting == "rule_options" then "Run options"
+      elif .setting == "run_only" then "Run only"
       elif .setting == "unique_urls" then "URL parameters"
       else .setting end;
     def value($setting):

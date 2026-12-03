@@ -386,6 +386,7 @@ describe("settings that differ", () => {
             previous_run: null,
             last_run: { enabled: false },
           },
+          { setting: "run_only", previous_run: null, last_run: ["wcag2a"] },
           { setting: "unique_urls", previous_run: "full_url", last_run: "url_without_query" },
         ]),
       ),
@@ -401,6 +402,7 @@ describe("settings that differ", () => {
         "- Best practices: previous run off, last run on",
         "- Experimental rules: previous run on, last run off",
         '- Run options for rule color-contrast: previous run none, last run {"enabled":false}',
+        '- Run only: previous run none, last run ["wcag2a"]',
         "- URL parameters: previous run Every parameter makes a separate page state, last run No parameter makes a separate page state",
       ]),
     );
@@ -423,6 +425,7 @@ describe("settings that differ", () => {
             { setting: "experimental_rules", missing_in: ["previous_run"] },
             { setting: "best_practices", missing_in: ["last_run"] },
             { setting: "accessibility_standard", missing_in: ["previous_run", "last_run"] },
+            { setting: "run_only", missing_in: ["previous_run"] },
           ],
         ),
       ),
@@ -437,6 +440,7 @@ describe("settings that differ", () => {
         "- Experimental rules: the previous run has no value",
         "- Best practices: the last run has no value",
         "- Accessibility standard: neither run has a value",
+        "- Run only: the previous run has no value",
       ]),
     );
   });
