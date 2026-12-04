@@ -287,6 +287,45 @@ optional_integer() {
 PageStatesNewlyScanned=$(optional_integer .page_states_newly_scanned)
 PageStatesNoLongerScanned=$(optional_integer .page_states_no_longer_scanned)
 
+# Optional run settings comparison. Anything other than a list of entries prints nothing.
+# Each line starts with "- " or a fixed text, so server text cannot start a "::" command.
+# The runner reads the older "##[" commands anywhere in a line, so that text is broken up.
+settings_lines() {
+  echo "$Response" | jq -r '
+    def setting_name:
+      if .setting == "axe_core_version" then "Axe-core version"
+      elif .setting == "accessibility_standard" then "Accessibility standard"
+      elif .setting == "best_practices" then "Best practices"
+      elif .setting == "experimental_rules" then "Experimental rules"
+      elif .setting == "rule_options" and (.rule_id | type) == "string" and .rule_id != "" then "Run options for rule \(.rule_id)"
+      elif .setting == "rule_options" then "Run options"
+      elif .setting == "run_only" then "Run only"
+      elif .setting == "unique_urls" then "URL parameters"
+      else .setting end;
+    def value($setting):
+      if . == null or . == "" then "none"
+      elif . == true then "on"
+      elif . == false then "off"
+      elif $setting == "unique_urls" and . == "full_url" then "Every parameter makes a separate page state"
+      elif $setting == "unique_urls" and . == "url_without_query" then "No parameter makes a separate page state"
+      elif type == "string" then .
+      else tojson end;
+    def is_entry:
+      type == "object" and (.setting | type) == "string" and .setting != ""
+      and has("previous_run") and has("last_run");
+
+    .scan_settings_that_differ as $differ
+    | select(($differ | type) == "array" and all($differ[]; is_entry))
+    | if ($differ | length) == 0 then "No settings differ from the previous run"
+      else "Settings that differ from the previous run:",
+        ($differ[] | .setting as $setting
+          | "- \(setting_name): previous run \(.previous_run | value($setting)), last run \(.last_run | value($setting))")
+      end
+    | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "# #[")
+  ' 2>/dev/null || true
+}
+SettingsLines=$(settings_lines)
+
 # Only set outs when running in GitHub Actions.
 if [ -n "${GITHUB_OUTPUT+x}" ]; then
   echo "project_id=$ProjectId" >>"$GITHUB_OUTPUT"
@@ -332,6 +371,9 @@ if [ -n "$PageStatesNewlyScanned" ]; then
 fi
 if [ -n "$PageStatesNoLongerScanned" ]; then
   echo "$PageStatesNoLongerScanned page states no longer scanned"
+fi
+if [ -n "$SettingsLines" ]; then
+  echo "$SettingsLines"
 fi
 
 if [ "$ENABLE_A11Y_THRESHOLD" = "true" ]; then
