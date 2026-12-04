@@ -287,8 +287,8 @@ optional_integer() {
 PageStatesNewlyScanned=$(optional_integer .page_states_newly_scanned)
 PageStatesNoLongerScanned=$(optional_integer .page_states_no_longer_scanned)
 
-# Optional run settings comparison: absent from older backends. The backend sends both lists or neither,
-# so anything else prints nothing. Each line starts with "- " or a fixed text, so server text cannot start a "::" command.
+# Optional run settings comparison: absent from older backends. Anything other than a list of entries prints nothing.
+# Each line starts with "- " or a fixed text, so server text cannot start a "::" command.
 # The runner reads the older "##[" commands anywhere in a line, so that text is broken up.
 settings_lines() {
   echo "$Response" | jq -r '
@@ -310,29 +310,16 @@ settings_lines() {
       elif $setting == "unique_urls" and . == "url_without_query" then "No parameter makes a separate page state"
       elif type == "string" then .
       else tojson end;
-    def missing:
-      if any(.[]; . == "previous_run") and any(.[]; . == "last_run") then "neither run has a value"
-      elif any(.[]; . == "previous_run") then "the previous run has no value"
-      else "the last run has no value" end;
     def is_entry: type == "object" and (.setting | type) == "string";
-    def is_missing_in: type == "array" and length > 0;
-    def known_runs: all(.[]; . == "previous_run" or . == "last_run");
 
     .scan_settings_that_differ as $differ
-    | .scan_settings_not_compared as $all_not_compared
-    | if ($differ | type) == "array" and ($all_not_compared | type) == "array"
-        and all($differ[]; is_entry)
-        and all($all_not_compared[]; is_entry and (.missing_in | is_missing_in))
+    | if ($differ | type) == "array" and all($differ[]; is_entry)
       then
-        # A newer backend can send a run name that this release does not know. Hide only that entry.
-        ($all_not_compared | map(select(.missing_in | known_runs))) as $not_compared
-        | (if ($differ | length) == 0 then "No settings differ from the previous run"
+        (if ($differ | length) == 0 then "No settings differ from the previous run"
          else "Settings that differ from the previous run:",
            ($differ[] | .setting as $setting
              | "- \(setting_name): previous run \(.previous_run | value($setting)), last run \(.last_run | value($setting))")
-         end),
-        (if ($not_compared | length) > 0 then "Settings not compared:", ($not_compared[] | "- \(setting_name): \(.missing_in | missing)")
-         else empty end)
+         end)
         | gsub("[[:cntrl:]]"; " ") | gsub("##\\["; "# #[")
       else empty end
   ' 2>/dev/null || true

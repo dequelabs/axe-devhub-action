@@ -313,9 +313,9 @@ describe("page state comparison figures", () => {
   }
 });
 
-/** The two settings fields as a backend sends them when it compares the run settings. */
-function settings(differ = [], notCompared = []) {
-  return { scan_settings_that_differ: differ, scan_settings_not_compared: notCompared };
+/** The settings field as a backend sends it when it compares the run settings. */
+function settings(differ = []) {
+  return { scan_settings_that_differ: differ };
 }
 
 const STANDARD_CHANGED = {
@@ -410,60 +410,10 @@ describe("settings that differ", () => {
   });
 
   test("says so when no settings differ", async () => {
-    const { code, out } = await run(commit(settings([], [])));
+    const { code, out } = await run(commit(settings([])));
 
     assert.equal(code, 0, out);
     assert.equal(results(out), todaysResults(["No settings differ from the previous run"]));
-  });
-
-  test("lists the settings that could not be compared, with the run that has no value", async () => {
-    const { code, out } = await run(
-      commit(
-        settings(
-          [],
-          [
-            { setting: "experimental_rules", missing_in: ["previous_run"] },
-            { setting: "best_practices", missing_in: ["last_run"] },
-            { setting: "accessibility_standard", missing_in: ["previous_run", "last_run"] },
-            { setting: "run_only", missing_in: ["previous_run"] },
-          ],
-        ),
-      ),
-    );
-
-    assert.equal(code, 0, out);
-    assert.equal(
-      results(out),
-      todaysResults([
-        "No settings differ from the previous run",
-        "Settings not compared:",
-        "- Experimental rules: the previous run has no value",
-        "- Best practices: the last run has no value",
-        "- Accessibility standard: neither run has a value",
-        "- Run only: the previous run has no value",
-      ]),
-    );
-  });
-
-  test("lists the settings not compared after the settings that differ", async () => {
-    const { out } = await run(
-      commit(
-        settings(
-          [STANDARD_CHANGED],
-          [{ setting: "experimental_rules", missing_in: ["previous_run"] }],
-        ),
-      ),
-    );
-
-    assert.equal(
-      results(out),
-      todaysResults([
-        "Settings that differ from the previous run:",
-        "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
-        "Settings not compared:",
-        "- Experimental rules: the previous run has no value",
-      ]),
-    );
   });
 
   test("prints an empty value as none", async () => {
@@ -476,29 +426,21 @@ describe("settings that differ", () => {
 
   test("prints a setting it does not know by its API name", async () => {
     const { out } = await run(
-      commit(
-        settings(
-          [{ setting: "include_list", previous_run: "a", last_run: "b" }],
-          [{ setting: "exclude_list", missing_in: ["last_run"] }],
-        ),
-      ),
+      commit(settings([{ setting: "include_list", previous_run: "a", last_run: "b" }])),
     );
 
     assert.match(out, /^- include_list: previous run a, last run b$/m);
-    assert.match(out, /^- exclude_list: the last run has no value$/m);
   });
 
   test("names rule options without a rule text as Run options", async () => {
     const { code, out } = await run(
       commit(
-        settings(
-          [{ setting: "rule_options", rule_id: null, previous_run: null, last_run: { enabled: false } }],
-          [
-            { setting: "rule_options", missing_in: ["previous_run"] },
-            { setting: "rule_options", rule_id: "", missing_in: ["last_run"] },
-            { setting: "rule_options", rule_id: 7, missing_in: ["previous_run", "last_run"] },
-          ],
-        ),
+        settings([
+          { setting: "rule_options", rule_id: null, previous_run: null, last_run: { enabled: false } },
+          { setting: "rule_options", previous_run: true, last_run: false },
+          { setting: "rule_options", rule_id: "", previous_run: 1, last_run: 2 },
+          { setting: "rule_options", rule_id: 7, previous_run: "a", last_run: "b" },
+        ]),
       ),
     );
 
@@ -508,44 +450,21 @@ describe("settings that differ", () => {
       todaysResults([
         "Settings that differ from the previous run:",
         '- Run options: previous run none, last run {"enabled":false}',
-        "Settings not compared:",
-        "- Run options: the previous run has no value",
-        "- Run options: the last run has no value",
-        "- Run options: neither run has a value",
+        "- Run options: previous run on, last run off",
+        "- Run options: previous run 1, last run 2",
+        "- Run options: previous run a, last run b",
       ]),
     );
     assert.doesNotMatch(out, /rule :/);
   });
 
-  test("hides only a not-compared entry with a run it does not know", async () => {
+  // Older test builds of the backend also sent this list. The Action does not print it.
+  test("ignores a scan_settings_not_compared list", async () => {
     const { code, out } = await run(
-      commit(
-        settings(
-          [STANDARD_CHANGED],
-          [
-            { setting: "best_practices", missing_in: ["other_run"] },
-            { setting: "experimental_rules", missing_in: ["last_run"] },
-            { setting: "axe_core_version", missing_in: ["previous_run", "other_run"] },
-          ],
-        ),
-      ),
-    );
-
-    assert.equal(code, 0, out);
-    assert.equal(
-      results(out),
-      todaysResults([
-        "Settings that differ from the previous run:",
-        "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
-        "Settings not compared:",
-        "- Experimental rules: the last run has no value",
-      ]),
-    );
-  });
-
-  test("prints no not-compared heading when it hides every not-compared entry", async () => {
-    const { code, out } = await run(
-      commit(settings([STANDARD_CHANGED], [{ setting: "best_practices", missing_in: ["other_run"] }])),
+      commit({
+        ...settings([STANDARD_CHANGED]),
+        scan_settings_not_compared: [{ setting: "best_practices", missing_in: ["last_run"] }],
+      }),
     );
 
     assert.equal(code, 0, out);
@@ -584,26 +503,6 @@ describe("settings that differ", () => {
       });
     }
 
-    const injectedNotCompared = (field) => ({
-      setting: "rule_options",
-      rule_id: "r",
-      missing_in: ["last_run"],
-      [field]: `${field === "setting" ? "x" : "a"}${lineBreak}::error::x`,
-    });
-    const expectedNotCompared = {
-      setting: `- x${spaces}::error::x: the last run has no value`,
-      rule_id: `- Run options for rule a${spaces}::error::x: the last run has no value`,
-    };
-
-    for (const field of Object.keys(expectedNotCompared)) {
-      test(`keeps ${field} of a setting not compared with ${name} on one line`, async () => {
-        const { out } = await run(commit(settings([], [injectedNotCompared(field)])));
-
-        assert.ok(out.split("\n").includes(expectedNotCompared[field]), out);
-        assert.doesNotMatch(out, /^::error::x/m);
-        assert.doesNotMatch(out, /\r/);
-      });
-    }
   }
 
   // The runner reads the older "##[command]" syntax anywhere in a line, not only at its start.
@@ -625,24 +524,6 @@ describe("settings that differ", () => {
       out,
       /^- Run options for rule # #\[error\]rule: previous run # #\[warning\]a, last run b$/m,
     );
-    assert.doesNotMatch(out, /##\[/);
-  });
-
-  test("breaks the older workflow command syntax in the settings not compared", async () => {
-    const { out } = await run(
-      commit(
-        settings(
-          [],
-          [
-            { setting: "##[error]x", missing_in: ["last_run"] },
-            { setting: "rule_options", rule_id: "##[warning]r", missing_in: ["previous_run"] },
-          ],
-        ),
-      ),
-    );
-
-    assert.match(out, /^- # #\[error\]x: the last run has no value$/m);
-    assert.match(out, /^- Run options for rule # #\[warning\]r: the previous run has no value$/m);
     assert.doesNotMatch(out, /##\[/);
   });
 
@@ -695,38 +576,19 @@ describe("settings that differ", () => {
     });
   }
 
-  // Older backends omit both fields. A backend must send both or neither, so one
-  // field alone, null, or anything that is not a list of entries is unreadable.
+  // Older backends omit the field. A field that is null, or is not a list of entries, is unreadable.
   const unreadable = {
-    "both null": { scan_settings_that_differ: null, scan_settings_not_compared: null },
-    "only the settings that differ": { scan_settings_that_differ: [STANDARD_CHANGED] },
-    "only the settings not compared": { scan_settings_not_compared: [] },
-    "settings not compared null": settings([STANDARD_CHANGED], null),
-    "text instead of lists": { scan_settings_that_differ: "abc", scan_settings_not_compared: "abc" },
-    "settings that differ as an object": settings({}, []),
-    "settings not compared as an object": settings([], {}),
-    "an entry that is not an object": settings([42], []),
-    "an entry without a setting": settings([{ previous_run: 1, last_run: 2 }], []),
-    "a setting that is not text": settings([{ setting: 7, previous_run: 1, last_run: 2 }], []),
-    "a not-compared entry without missing_in": settings([], [{ setting: "best_practices" }]),
-    "missing_in that is not a list": settings(
-      [],
-      [{ setting: "best_practices", missing_in: "previous_run" }],
-    ),
-    "missing_in that is empty": settings([], [{ setting: "best_practices", missing_in: [] }]),
-    "a not-compared entry without a setting": settings([], [{ missing_in: ["last_run"] }]),
-    "a not-compared entry that is not an object": settings([], [42]),
-    "one bad entry after a good one in the settings that differ": settings(
-      [STANDARD_CHANGED, 42],
-      [],
-    ),
-    "one bad entry after a good one in the settings not compared": settings(
-      [],
-      [{ setting: "best_practices", missing_in: ["last_run"] }, { setting: "x" }],
-    ),
+    "the field null": { scan_settings_that_differ: null },
+    "only a scan_settings_not_compared list": { scan_settings_not_compared: [] },
+    "text instead of a list": { scan_settings_that_differ: "abc" },
+    "an object instead of a list": settings({}),
+    "an entry that is not an object": settings([42]),
+    "an entry without a setting": settings([{ previous_run: 1, last_run: 2 }]),
+    "a setting that is not text": settings([{ setting: 7, previous_run: 1, last_run: 2 }]),
+    "one bad entry after a good one": settings([STANDARD_CHANGED, 42]),
   };
 
-  test("prints today's output byte for byte when the fields are absent", async () => {
+  test("prints today's output byte for byte when the field is absent", async () => {
     const { code, out } = await run(commit());
 
     assert.equal(code, 0, out);
