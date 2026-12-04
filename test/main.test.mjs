@@ -348,7 +348,6 @@ function todaysResults(extra = []) {
 }
 
 describe("settings that differ", () => {
-  // Proving test for axe-devhub-action#203.
   test("lists a changed standard with both values", async () => {
     const { code, out } = await run(commit(settings([STANDARD_CHANGED])));
 
