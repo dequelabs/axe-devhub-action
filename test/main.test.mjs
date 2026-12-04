@@ -315,7 +315,7 @@ describe("page state comparison figures", () => {
 
 /** The two settings fields as a backend sends them when it compares the run settings. */
 function settings(differ = [], notCompared = []) {
-  return { settings_that_differ: differ, settings_not_compared: notCompared };
+  return { scan_settings_that_differ: differ, scan_settings_not_compared: notCompared };
 }
 
 const STANDARD_CHANGED = {
@@ -382,7 +382,7 @@ describe("settings that differ", () => {
           { setting: "experimental_rules", previous_run: true, last_run: false },
           {
             setting: "rule_options",
-            rule: "color-contrast",
+            rule_id: "color-contrast",
             previous_run: null,
             last_run: { enabled: false },
           },
@@ -492,11 +492,11 @@ describe("settings that differ", () => {
     const { code, out } = await run(
       commit(
         settings(
-          [{ setting: "rule_options", rule: null, previous_run: null, last_run: { enabled: false } }],
+          [{ setting: "rule_options", rule_id: null, previous_run: null, last_run: { enabled: false } }],
           [
             { setting: "rule_options", missing_in: ["previous_run"] },
-            { setting: "rule_options", rule: "", missing_in: ["last_run"] },
-            { setting: "rule_options", rule: 7, missing_in: ["previous_run", "last_run"] },
+            { setting: "rule_options", rule_id: "", missing_in: ["last_run"] },
+            { setting: "rule_options", rule_id: 7, missing_in: ["previous_run", "last_run"] },
           ],
         ),
       ),
@@ -563,14 +563,14 @@ describe("settings that differ", () => {
     const spaces = " ".repeat(lineBreak.length);
     const injected = (field) => ({
       setting: "rule_options",
-      rule: "r",
+      rule_id: "r",
       previous_run: "a",
       last_run: "b",
       [field]: `${field === "setting" ? "x" : "a"}${lineBreak}::error::x`,
     });
     const expected = {
       setting: `- x${spaces}::error::x: previous run a, last run b`,
-      rule: `- Run options for rule a${spaces}::error::x: previous run a, last run b`,
+      rule_id: `- Run options for rule a${spaces}::error::x: previous run a, last run b`,
       last_run: `- Run options for rule r: previous run a, last run a${spaces}::error::x`,
     };
 
@@ -586,13 +586,13 @@ describe("settings that differ", () => {
 
     const injectedNotCompared = (field) => ({
       setting: "rule_options",
-      rule: "r",
+      rule_id: "r",
       missing_in: ["last_run"],
       [field]: `${field === "setting" ? "x" : "a"}${lineBreak}::error::x`,
     });
     const expectedNotCompared = {
       setting: `- x${spaces}::error::x: the last run has no value`,
-      rule: `- Run options for rule a${spaces}::error::x: the last run has no value`,
+      rule_id: `- Run options for rule a${spaces}::error::x: the last run has no value`,
     };
 
     for (const field of Object.keys(expectedNotCompared)) {
@@ -613,7 +613,7 @@ describe("settings that differ", () => {
         settings([
           {
             setting: "rule_options",
-            rule: "##[error]rule",
+            rule_id: "##[error]rule",
             previous_run: "##[warning]a",
             last_run: "b",
           },
@@ -635,7 +635,7 @@ describe("settings that differ", () => {
           [],
           [
             { setting: "##[error]x", missing_in: ["last_run"] },
-            { setting: "rule_options", rule: "##[warning]r", missing_in: ["previous_run"] },
+            { setting: "rule_options", rule_id: "##[warning]r", missing_in: ["previous_run"] },
           ],
         ),
       ),
@@ -698,11 +698,11 @@ describe("settings that differ", () => {
   // Older backends omit both fields. A backend must send both or neither, so one
   // field alone, null, or anything that is not a list of entries is unreadable.
   const unreadable = {
-    "both null": { settings_that_differ: null, settings_not_compared: null },
-    "only the settings that differ": { settings_that_differ: [STANDARD_CHANGED] },
-    "only the settings not compared": { settings_not_compared: [] },
+    "both null": { scan_settings_that_differ: null, scan_settings_not_compared: null },
+    "only the settings that differ": { scan_settings_that_differ: [STANDARD_CHANGED] },
+    "only the settings not compared": { scan_settings_not_compared: [] },
     "settings not compared null": settings([STANDARD_CHANGED], null),
-    "text instead of lists": { settings_that_differ: "abc", settings_not_compared: "abc" },
+    "text instead of lists": { scan_settings_that_differ: "abc", scan_settings_not_compared: "abc" },
     "settings that differ as an object": settings({}, []),
     "settings not compared as an object": settings([], {}),
     "an entry that is not an object": settings([42], []),

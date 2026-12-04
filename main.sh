@@ -297,7 +297,7 @@ settings_lines() {
       elif .setting == "accessibility_standard" then "Accessibility standard"
       elif .setting == "best_practices" then "Best practices"
       elif .setting == "experimental_rules" then "Experimental rules"
-      elif .setting == "rule_options" and (.rule | type) == "string" and .rule != "" then "Run options for rule \(.rule)"
+      elif .setting == "rule_options" and (.rule_id | type) == "string" and .rule_id != "" then "Run options for rule \(.rule_id)"
       elif .setting == "rule_options" then "Run options"
       elif .setting == "run_only" then "Run only"
       elif .setting == "unique_urls" then "URL parameters"
@@ -318,8 +318,8 @@ settings_lines() {
     def is_missing_in: type == "array" and length > 0;
     def known_runs: all(.[]; . == "previous_run" or . == "last_run");
 
-    .settings_that_differ as $differ
-    | .settings_not_compared as $all_not_compared
+    .scan_settings_that_differ as $differ
+    | .scan_settings_not_compared as $all_not_compared
     | if ($differ | type) == "array" and ($all_not_compared | type) == "array"
         and all($differ[]; is_entry)
         and all($all_not_compared[]; is_entry and (.missing_in | is_missing_in))
