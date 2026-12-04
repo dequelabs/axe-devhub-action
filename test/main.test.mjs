@@ -63,7 +63,7 @@ function reply(status, body, headers = {}) {
  * `sleep` arguments and `elapsedSeconds` is how far the shim clock moved.
  * Options: `env` extends the environment, `requestSeconds` is added to the clock per request,
  * `curlTimesOut` ("first" or "every") fakes curl timeouts and fills `curlCalls`,
- * `random` fixes `$RANDOM`.
+ * `random` fixes `$RANDOM`, `jqFailsForSettings` makes jq fail for the settings filter.
  */
 async function run(response, options = {}) {
   replies = options.replies ?? [reply(200, response)];
@@ -123,9 +123,23 @@ function findOnPath(name) {
  * `curlTimesOut` adds a `curl` that logs to `curl-calls` and, on the first or every call,
  * moves the clock by its `--max-time` and exits 28; other calls run the real curl.
  * `random` adds a BASH_ENV file with `unset RANDOM; RANDOM=<n>`, which keeps `$RANDOM` fixed.
+ * `jqFailsForSettings` adds a `jq` that fails for a filter that reads `scan_settings_that_differ`
+ * and runs the real jq for every other filter.
  */
-function makeShims({ curlTimesOut, random } = {}) {
+function makeShims({ curlTimesOut, random, jqFailsForSettings } = {}) {
   const shims = mkdtempSync(join(dir, "shims-"));
+  if (jqFailsForSettings) {
+    writeFileSync(
+      join(shims, "jq"),
+      `#!/bin/bash
+case "$*" in
+  *scan_settings_that_differ*) echo "jq: error: shim" >&2; exit 5 ;;
+esac
+exec "${findOnPath("jq")}" "$@"
+`,
+      { mode: 0o755 },
+    );
+  }
   if (curlTimesOut) {
     const realCurl = findOnPath("curl");
     const timesOut = curlTimesOut === "every" ? "true" : `[ ! -e "${shims}/curl-timed-out" ]`;
@@ -324,13 +338,13 @@ const STANDARD_CHANGED = {
   last_run: "WCAG 2.2 AA",
 };
 
-/** What main.sh printed from "Project ID:" on. The lines before it belong to the request loop. */
+/** What main.sh printed from "Project ID:" on. The request loop, a blank line and the results heading come before it. */
 function results(out) {
   return out.slice(out.indexOf("Project ID:"));
 }
 
-/** Today's results for commit(), with `extra` lines before the report link. */
-function todaysResults(extra = []) {
+/** The results for commit(), with `extra` lines before the report link. */
+function expectedResults(extra = []) {
   return [
     "Project ID: p1",
     "Project name: My project",
@@ -359,12 +373,12 @@ describe("settings that differ", () => {
     );
   });
 
-  test("adds only the settings lines to today's output, before the report link", async () => {
+  test("adds only the settings lines to the results, before the report link", async () => {
     const { out } = await run(commit(settings([STANDARD_CHANGED])));
 
     assert.equal(
       results(out),
-      todaysResults([
+      expectedResults([
         "Settings that differ from the previous run:",
         "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
       ]),
@@ -394,7 +408,7 @@ describe("settings that differ", () => {
     assert.equal(code, 0, out);
     assert.equal(
       results(out),
-      todaysResults([
+      expectedResults([
         "Settings that differ from the previous run:",
         "- Axe-core version: previous run 4.10.2, last run 4.11.0",
         "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
@@ -412,7 +426,7 @@ describe("settings that differ", () => {
     const { code, out } = await run(commit(settings([])));
 
     assert.equal(code, 0, out);
-    assert.equal(results(out), todaysResults(["No settings differ from the previous run"]));
+    assert.equal(results(out), expectedResults(["No settings differ from the previous run"]));
   });
 
   test("prints an empty value as none", async () => {
@@ -446,7 +460,7 @@ describe("settings that differ", () => {
     assert.equal(code, 0, out);
     assert.equal(
       results(out),
-      todaysResults([
+      expectedResults([
         "Settings that differ from the previous run:",
         '- Run options: previous run none, last run {"enabled":false}',
         "- Run options: previous run on, last run off",
@@ -457,7 +471,7 @@ describe("settings that differ", () => {
     assert.doesNotMatch(out, /rule :/);
   });
 
-  // Older test builds of the backend also sent this list. The Action does not print it.
+  // A response can also hold a scan_settings_not_compared list. The Action does not print it.
   test("ignores a scan_settings_not_compared list", async () => {
     const { code, out } = await run(
       commit({
@@ -469,7 +483,7 @@ describe("settings that differ", () => {
     assert.equal(code, 0, out);
     assert.equal(
       results(out),
-      todaysResults([
+      expectedResults([
         "Settings that differ from the previous run:",
         "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
       ]),
@@ -537,10 +551,55 @@ describe("settings that differ", () => {
   });
 
   test("keeps every existing output", async () => {
-    const today = await run(commit());
+    const withoutSettings = await run(commit());
     const { outputs } = await run(commit(settings([STANDARD_CHANGED])));
 
-    assert.deepEqual(outputs, today.outputs);
+    assert.deepEqual(outputs, withoutSettings.outputs);
+  });
+
+  test("prints the settings after the page-state lines and before the threshold line", async () => {
+    const { code, out } = await run(
+      commit({
+        page_states_newly_scanned: 3,
+        page_states_no_longer_scanned: 1,
+        ...settings([STANDARD_CHANGED]),
+      }),
+      { env: { ENABLE_A11Y_THRESHOLD: "true" } },
+    );
+
+    assert.equal(code, 0, out);
+    assert.equal(
+      results(out),
+      [
+        "Project ID: p1",
+        "Project name: My project",
+        "Commit SHA: abc123",
+        "0 violations found",
+        "7 page states found",
+        "0 new issues found",
+        "0 issues resolved",
+        "0 previous issues remain",
+        "2 more page states",
+        "3 page states newly scanned",
+        "1 page states no longer scanned",
+        "Settings that differ from the previous run:",
+        "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
+        "0 accessibility violations over your a11y threshold.",
+        `See full report at ${base}/axe-watcher/projects/p1/r`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("prints the results without settings when jq fails to read them", async () => {
+    const withoutSettings = await run(commit());
+    const { code, out, outputs } = await run(commit(settings([STANDARD_CHANGED])), {
+      jqFailsForSettings: true,
+    });
+
+    assert.equal(code, withoutSettings.code, out);
+    assert.equal(out, withoutSettings.out);
+    assert.deepEqual(outputs, withoutSettings.outputs);
   });
 
   const verdicts = [
@@ -560,48 +619,53 @@ describe("settings that differ", () => {
     ],
   ];
   for (const [name, figures, env, expected] of verdicts) {
-    test(`passes or fails as today with ${name}`, async () => {
-      const today = await run(commit(figures), { env });
+    test(`passes or fails as without settings with ${name}`, async () => {
+      const withoutSettings = await run(commit(figures), { env });
       const withSettings = await run(commit({ ...figures, ...settings([STANDARD_CHANGED]) }), {
         env,
       });
 
-      assert.equal(today.code, expected, today.out);
+      assert.equal(withoutSettings.code, expected, withoutSettings.out);
       assert.equal(withSettings.code, expected, withSettings.out);
       assert.equal(
         withSettings.out.match(/^::error::.*$/m)?.[0],
-        today.out.match(/^::error::.*$/m)?.[0],
+        withoutSettings.out.match(/^::error::.*$/m)?.[0],
       );
     });
   }
 
-  // Older backends omit the field. A field that is null, or is not a list of entries, is unreadable.
+  // A response can omit the field. A field that is null, or is not a list of entries, is unreadable.
+  // Each entry below can only be rejected by the entry check: without it, jq prints a line for it.
   const unreadable = {
     "the field null": { scan_settings_that_differ: null },
     "only a scan_settings_not_compared list": { scan_settings_not_compared: [] },
     "text instead of a list": { scan_settings_that_differ: "abc" },
     "an object instead of a list": settings({}),
-    "an entry that is not an object": settings([42]),
+    "an entry that is not an object": settings([null]),
     "an entry without a setting": settings([{ previous_run: 1, last_run: 2 }]),
     "a setting that is not text": settings([{ setting: 7, previous_run: 1, last_run: 2 }]),
-    "one bad entry after a good one": settings([STANDARD_CHANGED, 42]),
+    "an empty setting": settings([{ setting: "", previous_run: "a", last_run: "b" }]),
+    "an entry without previous_run": settings([{ setting: "accessibility_standard", last_run: "b" }]),
+    "an entry without last_run": settings([{ setting: "accessibility_standard", previous_run: "a" }]),
+    "an entry with neither run": settings([{ setting: "accessibility_standard" }]),
+    "one bad entry after a good one": settings([STANDARD_CHANGED, null]),
   };
 
-  test("prints today's output byte for byte when the field is absent", async () => {
+  test("prints the results without settings byte for byte when the field is absent", async () => {
     const { code, out } = await run(commit());
 
     assert.equal(code, 0, out);
-    assert.equal(results(out), todaysResults());
+    assert.equal(results(out), expectedResults());
   });
 
   for (const [kind, fields] of Object.entries(unreadable)) {
-    test(`prints today's output byte for byte with ${kind}`, async () => {
-      const today = await run(commit());
+    test(`prints the results without settings byte for byte with ${kind}`, async () => {
+      const withoutSettings = await run(commit());
       const { code, out, outputs } = await run(commit(fields));
 
       assert.equal(code, 0, out);
-      assert.equal(out, today.out);
-      assert.deepEqual(outputs, today.outputs);
+      assert.equal(out, withoutSettings.out);
+      assert.deepEqual(outputs, withoutSettings.outputs);
     });
   }
 });
