@@ -362,6 +362,11 @@ function expectedResults(extra = []) {
 }
 
 describe("settings that differ", () => {
+  let withoutSettings;
+  before(async () => {
+    withoutSettings = await run(commit());
+  });
+
   test("lists a changed standard with both values", async () => {
     const { code, out } = await run(commit(settings([STANDARD_CHANGED])));
 
@@ -422,11 +427,30 @@ describe("settings that differ", () => {
     assert.doesNotMatch(out, /null/);
   });
 
-  test("says so when no settings differ", async () => {
+  // A run that did not record its settings also sends an empty list, so the line names only the compared settings.
+  test("says that no compared settings differ when the list is empty", async () => {
     const { code, out } = await run(commit(settings([])));
 
     assert.equal(code, 0, out);
-    assert.equal(results(out), expectedResults(["No settings differ from the previous run"]));
+    assert.equal(
+      results(out),
+      expectedResults(["No compared settings differ from the previous run"]),
+    );
+  });
+
+  test("prints the URL modes as they are for a setting other than unique_urls", async () => {
+    const { out } = await run(
+      commit(
+        settings([
+          { setting: "axe_core_version", previous_run: "full_url", last_run: "url_without_query" },
+        ]),
+      ),
+    );
+
+    assert.match(
+      out,
+      /^- Axe-core version: previous run full_url, last run url_without_query$/m,
+    );
   });
 
   test("prints an empty value as none", async () => {
@@ -551,7 +575,6 @@ describe("settings that differ", () => {
   });
 
   test("keeps every existing output", async () => {
-    const withoutSettings = await run(commit());
     const { outputs } = await run(commit(settings([STANDARD_CHANGED])));
 
     assert.deepEqual(outputs, withoutSettings.outputs);
@@ -570,29 +593,17 @@ describe("settings that differ", () => {
     assert.equal(code, 0, out);
     assert.equal(
       results(out),
-      [
-        "Project ID: p1",
-        "Project name: My project",
-        "Commit SHA: abc123",
-        "0 violations found",
-        "7 page states found",
-        "0 new issues found",
-        "0 issues resolved",
-        "0 previous issues remain",
-        "2 more page states",
+      expectedResults([
         "3 page states newly scanned",
         "1 page states no longer scanned",
         "Settings that differ from the previous run:",
         "- Accessibility standard: previous run WCAG 2.1 AA, last run WCAG 2.2 AA",
         "0 accessibility violations over your a11y threshold.",
-        `See full report at ${base}/axe-watcher/projects/p1/r`,
-        "",
-      ].join("\n"),
+      ]),
     );
   });
 
   test("prints the results without settings when jq fails to read them", async () => {
-    const withoutSettings = await run(commit());
     const { code, out, outputs } = await run(commit(settings([STANDARD_CHANGED])), {
       jqFailsForSettings: true,
     });
@@ -627,6 +638,11 @@ describe("settings that differ", () => {
 
       assert.equal(withoutSettings.code, expected, withoutSettings.out);
       assert.equal(withSettings.code, expected, withSettings.out);
+      assert.match(withSettings.out, /^Settings that differ from the previous run:$/m);
+      assert.match(
+        withSettings.out,
+        /^- Accessibility standard: previous run WCAG 2\.1 AA, last run WCAG 2\.2 AA$/m,
+      );
       assert.equal(
         withSettings.out.match(/^::error::.*$/m)?.[0],
         withoutSettings.out.match(/^::error::.*$/m)?.[0],
@@ -660,7 +676,6 @@ describe("settings that differ", () => {
 
   for (const [kind, fields] of Object.entries(unreadable)) {
     test(`prints the results without settings byte for byte with ${kind}`, async () => {
-      const withoutSettings = await run(commit());
       const { code, out, outputs } = await run(commit(fields));
 
       assert.equal(code, 0, out);

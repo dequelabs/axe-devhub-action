@@ -316,7 +316,7 @@ settings_lines() {
 
     .scan_settings_that_differ as $differ
     | select(($differ | type) == "array" and all($differ[]; is_entry))
-    | if ($differ | length) == 0 then "No settings differ from the previous run"
+    | if ($differ | length) == 0 then "No compared settings differ from the previous run"
       else "Settings that differ from the previous run:",
         ($differ[] | .setting as $setting
           | "- \(setting_name): previous run \(.previous_run | value($setting)), last run \(.last_run | value($setting))")
